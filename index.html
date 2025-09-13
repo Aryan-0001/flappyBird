@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>Flappy Space Bird</title>
+<style>
+  :root { --bg1:#071c3b; --bg2:#0a2b6b; --bg3:#0f3f9c; --hud:#e6f1ff; --accent:#90caf9; }
+  html,body{margin:0;height:100%;background:radial-gradient(1200px 800px at 20% 10%,var(--bg3),var(--bg2),var(--bg1));overflow:hidden;font-family:Inter,system-ui,Segoe UI,Roboto,Arial,sans-serif;color:var(--hud)}
+  #wrap{display:grid;place-items:center;height:100vh}
+  canvas{background:transparent;box-shadow:0 10px 40px rgba(0,0,0,.45),inset 0 0 80px rgba(255,255,255,.03);border-radius:18px;touch-action:none}
+  .hud{position:absolute;top:14px;width:100%;text-align:center;user-select:none;pointer-events:none;text-shadow:0 2px 10px rgba(0,0,0,.6)}
+  .hud .title{font-weight:700;letter-spacing:.5px;opacity:.9}
+  .hud .score{margin-top:8px;font-size:28px;font-weight:800;color:var(--accent)}
+  .btns{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);display:grid;grid-auto-flow:column;gap:10px}
+  button{appearance:none;border:0;border-radius:999px;padding:10px 16px;font-weight:700;background:rgba(255,255,255,.12);color:var(--hud);backdrop-filter:blur(4px);cursor:pointer;box-shadow:inset 0 0 0 1px rgba(255,255,255,.15),0 4px 16px rgba(0,0,0,.35)}
+  button:hover{background:rgba(255,255,255,.18)}
+  .hint{position:absolute;bottom:58px;width:100%;text-align:center;font-size:12px;opacity:.75;user-select:none;pointer-events:none}
+  .warn{position:absolute;top:56px;width:100%;text-align:center;font-size:12px;color:#ffd4d4;opacity:.9;text-shadow:0 2px 12px rgba(0,0,0,.7)}
+</style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="game" width="420" height="680"></canvas>
+    <div class="hud">
+      <div class="title">Flappy Space Bird</div>
+      <div class="score" id="score">0</div>
+    </div>
+    <div class="warn" id="warn" style="display:none"></div>
+    <div class="hint" id="hint">Tap / Click / Space to flap • P to pause • R to restart</div>
+    <div class="btns">
+      <button id="btnFlap">FLAP</button>
+      <button id="btnPause">PAUSE</button>
+      <button id="btnRestart">RESTART</button>
+    </div>
+  </div>
+
+<script>
+(() => {
+  // =========================
+  // ASSET LOADING (Google Drive + fallback)
+  // =========================
+  const ASSET_MODE = 'drive'; // 'drive' | 'local'
+  const FILE_IDS = {
+    bird: '1XJPNXQbykggJk1jfV-o5251CB1vzv4qX',
+    pipeDown: '1KfUUwC6yZVqcfZsMO-Z0oPWJcx16TD4s', // opening on top
+    pipeUp:   '19StouNlCJDAdbARn0zrzX-ATBy_oaMY9'  // opening on bottom
+  };
+  const LOCAL = { bird: 'bird.jpg', pipeDown: 'pipe_down.jpg', pipeUp: 'pipe_up.jpg' };
+
+  function candidateUrls(id){
+    return [
+      `https://drive.google.com/uc?export=view&id=${id}`,
+      `https://drive.google.com/uc?export=download&id=${id}`,
+      `https://drive.google.com/thumbnail?id=${id}&sz=w2000`,
+      `https://lh3.googleusercontent.com/d/${id}=s2000`,
+    ];
+  }
+  function loadBestImage(idOrPath, mode='drive'){
+    return new Promise((resolve)=>{
+      if (mode!=='drive') {
+        const img=new Image();
+        img.onload=()=>resolve({img,ok:true});
+        img.onerror=()=>resolve({img:null,ok:false});
+        img.src=idOrPath;
+        return;
+      }
+      const urls=candidateUrls(idOrPath);
+      let i=0, settled=false;
+      const tryNext=()=>{
+        if(i>=urls.length) return resolve({img:null,ok:false});
+        const url=urls[i++], img=new Image();
+        img.crossOrigin='anonymous';
+        const t=setTimeout(()=>{ img.src=''; tryNext(); }, 6000);
+        img.onload=()=>{ if(!settled){ settled=true; clearTimeout(t); resolve({img,ok:true}); } };
+        img.onerror=()=>{ clearTimeout(t); tryNext(); };
+        img.src=url;
+      };
+      tryNext();
+    });
+  }
+
+  const warnEl = document.getElementById('warn');
+
+  // Exposed assets + flags
+  let imgBird=null, imgPipeDown=null, imgPipeUp=null;
+  let birdOK=false, pipeDownOK=false, pipeUpOK=false;
+
+  async function loadAssets(){
+    if (ASSET_MODE==='drive') {
+      ({img:imgBird, ok:birdOK}         = await loadBestImage(FILE_IDS.bird,'drive'));
+      ({img:imgPipeDown, ok:pipeDownOK} = await loadBestImage(FILE_IDS.pipeDown,'drive'));
+      ({img:imgPipeUp, ok:pipeUpOK}     = await loadBestImage(FILE_IDS.pipeUp,'drive'));
+    } else {
+      ({img:imgBird, ok:birdOK}         = await loadBestImage(LOCAL.bird,'local'));
+      ({img:imgPipeDown, ok:pipeDownOK} = await loadBestImage(LOCAL.pipeDown,'local'));
+      ({img:imgPipeUp, ok:pipeUpOK}     = await loadBestImage(LOCAL.pipeUp,'local'));
+    }
+    const bad=[];
+    if(!birdOK) bad.push('bird');
+    if(!pipeDownOK) bad.push('pipe (bottom)');
+    if(!pipeUpOK) bad.push('pipe (top)');
+    if(bad.length){
+      warnEl.style.display='';
+      warnEl.textContent=`Using fallback graphics (${bad.join(', ')} not loaded from Drive).`;
+    } else warnEl.style.display='none';
+  }
+
+  // =========================
+  // GAME CORE
+  // =========================
+  const DPR = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  // Remove edge blur + define pipe cropping to kill JPG borders
+  ctx.imageSmoothingEnabled = false;
+  const PIPE_CROP = { left: 8, right: 8, top: 8, bottom: 8 };
+
+  function resizeCanvas() {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    let w, h;
+    if (vw < vh) {
+      // Phone / portrait → keep 9:16
+      const targetRatio = 9 / 16;
+      w = vw;
+      h = Math.round(w / targetRatio);
+      if (h > vh) { h = vh; w = Math.round(h * targetRatio); }
+    } else {
+      // Desktop / landscape → fill window
+      w = vw;
+      h = vh;
+    }
+
+    canvas.style.width  = w + 'px';
+    canvas.style.height = h + 'px';
+    canvas.width  = Math.round(w * DPR);
+    canvas.height = Math.round(h * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  resizeCanvas();
+  window.addEventListener('resize', () => { resizeCanvas(); initStars(); });
+
+  const state = { started:false, paused:false, gameOver:false, score:0, high:0 };
+  const bird = { x:120, y:280, vy:0, w:42, h:32, gravity:1200, flapVel:-360, rot:0 };
+  const pipes = [];
+  const pipeConf = { gap:160, minY:120, maxY:560, w:70, speed:160, spawnEvery:1300, lastSpawn:0 };
+
+  // Starfield
+  const stars = [];
+  function initStars() {
+    stars.length = 0;
+    const count = Math.round((canvas.width / DPR) * (canvas.height / DPR) / 2500);
+    for (let i = 0; i < count; i++) {
+      stars.push({ x:Math.random()*canvas.width/DPR, y:Math.random()*canvas.height/DPR, r:Math.random()*1.6+0.3, spd:Math.random()*18+8, tw:Math.random()*Math.PI*2 });
+    }
+  }
+  initStars();
+
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const randRange=(a,b)=>Math.random()*(b-a)+a;
+
+  function flap(){ if(!state.started) state.started=true; if(!state.gameOver) bird.vy=bird.flapVel; }
+  function restart(){
+    Object.assign(state,{started:false,paused:false,gameOver:false,score:0});
+    bird.x=120; bird.y=(canvas.height/DPR)*0.45; bird.vy=0;
+    pipes.length=0; pipeConf.lastSpawn=0;
+  }
+  function togglePause(){ if(!state.gameOver) state.paused=!state.paused; }
+
+  window.addEventListener('keydown', e=>{
+    if(e.code==='Space'){ e.preventDefault(); flap(); }
+    if(e.key==='p'||e.key==='P') togglePause();
+    if(e.key==='r'||e.key==='R') restart();
+  });
+  ['pointerdown','touchstart','mousedown'].forEach(ev=>{
+    window.addEventListener(ev,(e)=>{ if(e.target.tagName==='BUTTON')return; flap(); },{passive:true});
+  });
+  document.getElementById('btnFlap').addEventListener('click', flap);
+  document.getElementById('btnPause').addEventListener('click', togglePause);
+  document.getElementById('btnRestart').addEventListener('click', restart);
+
+  const scoreEl=document.getElementById('score');
+  const setScore=(n)=>{ state.score=n; state.high=Math.max(state.high,n); scoreEl.textContent=String(n); };
+
+  const rectsOverlap=(ax,ay,aw,ah,bx,by,bw,bh)=> ax<bx+bw && ax+aw>bx && ay<by+bh && ay+ah>by;
+
+  function spawnPipePair(now){
+    const H = canvas.height / DPR, gap = pipeConf.gap;
+    const center = randRange(pipeConf.minY + gap*0.5, pipeConf.maxY - gap*0.5);
+    const topH = center - gap*0.5, botY = center + gap*0.5, x = (canvas.width/DPR)+40;
+    pipes.push({x, y:0,    w:pipeConf.w, h:topH, passed:false, type:'up'});
+    pipes.push({x, y:botY, w:pipeConf.w, h:H-botY, passed:false, type:'down'});
+    pipeConf.lastSpawn = now;
+  }
+
+  function drawStarfield(dt){
+    const W=canvas.width/DPR, H=canvas.height/DPR;
+    const g=ctx.createRadialGradient(W*0.7,H*0.2,0,W*0.7,H*0.2,Math.max(W,H)*0.9);
+    g.addColorStop(0,'rgba(255,255,255,.05)'); g.addColorStop(1,'rgba(255,255,255,0)');
+    ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+    for(const s of stars){
+      s.x -= (s.spd*dt); if(s.x<-2) s.x=W+2, s.y=Math.random()*H;
+      const tw=0.5+0.5*Math.sin(s.tw+=dt*3);
+      ctx.globalAlpha=0.6+0.4*tw;
+      ctx.beginPath(); ctx.arc(s.x,s.y,s.r*(0.7+tw*0.6),0,Math.PI*2); ctx.fillStyle='white'; ctx.fill();
+    }
+    ctx.globalAlpha=1;
+  }
+
+  function drawBird(){
+    bird.rot = clamp(bird.vy/500,-0.4,0.6);
+    const cx=bird.x + bird.w/2, cy=bird.y + bird.h/2;
+    ctx.save(); ctx.translate(cx,cy); ctx.rotate(bird.rot);
+    if (birdOK) {
+      ctx.drawImage(imgBird,-bird.w/2,-bird.h/2,bird.w,bird.h);
+    } else {
+      // fallback bird
+      ctx.fillStyle='#ffd54f'; ctx.beginPath();
+      ctx.ellipse(0,0,bird.w*0.55,bird.h*0.5,0,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle='#000'; ctx.beginPath(); ctx.arc(bird.w*0.1,-bird.h*0.1,2.5,0,Math.PI*2); ctx.fill();
+      ctx.strokeStyle='rgba(0,0,0,.35)'; ctx.lineWidth=2; ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(bird.w*0.25,0); ctx.lineTo(bird.w*0.42,-3); ctx.lineTo(bird.w*0.25,3);
+      ctx.closePath(); ctx.fillStyle='#ff7043'; ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawPipes(){
+    // compute source crop boxes
+    const upW  = pipeUpOK   ? imgPipeUp.width  : 0;
+    const upH  = pipeUpOK   ? imgPipeUp.height : 0;
+    const dnW  = pipeDownOK ? imgPipeDown.width  : 0;
+    const dnH  = pipeDownOK ? imgPipeDown.height : 0;
+
+    const sxU = PIPE_CROP.left,  syU = PIPE_CROP.top;
+    const swU = Math.max(1, upW - PIPE_CROP.left - PIPE_CROP.right);
+    const shU = Math.max(1, upH - PIPE_CROP.top  - PIPE_CROP.bottom);
+
+    const sxD = PIPE_CROP.left,  syD = PIPE_CROP.top;
+    const swD = Math.max(1, dnW - PIPE_CROP.left - PIPE_CROP.right);
+    const shD = Math.max(1, dnH - PIPE_CROP.top  - PIPE_CROP.bottom);
+
+    for(const p of pipes){
+      if (p.type==='up') {
+        if (pipeUpOK) ctx.drawImage(imgPipeUp, sxU, syU, swU, shU, p.x, p.y, p.w, p.h);
+        else { ctx.fillStyle='#2ecc71'; ctx.fillRect(p.x,p.y,p.w,p.h); ctx.fillStyle='#27ae60'; ctx.fillRect(p.x,p.y,p.w,12); }
+      } else {
+        if (pipeDownOK) ctx.drawImage(imgPipeDown, sxD, syD, swD, shD, p.x, p.y, p.w, p.h);
+        else { ctx.fillStyle='#2ecc71'; ctx.fillRect(p.x,p.y,p.w,p.h); ctx.fillStyle='#27ae60'; ctx.fillRect(p.x,p.y+p.h-12,p.w,12); }
+      }
+    }
+  }
+
+  function update(dt){
+    if(!state.started || state.paused || state.gameOver) return;
+    const H = canvas.height / DPR;
+
+    bird.vy += bird.gravity*dt;
+    bird.y  += bird.vy*dt;
+    bird.y  = clamp(bird.y,-100,H-bird.h+6);
+
+    const now=performance.now();
+    if (now - pipeConf.lastSpawn > pipeConf.spawnEvery) spawnPipePair(now);
+
+    for(const p of pipes) p.x -= pipeConf.speed*dt;
+
+    for(const p of pipes){
+      if (p.type==='down' && !p.passed && (p.x + p.w) < bird.x) { p.passed=true; setScore(state.score+1); }
+    }
+    while(pipes.length && (pipes[0].x + pipes[0].w) < -80) pipes.shift();
+
+    for(const p of pipes){
+      const pad=6, bx=bird.x+pad, by=bird.y+pad, bw=bird.w-pad*2, bh=bird.h-pad*2;
+      if (rectsOverlap(bx,by,bw,bh,p.x,p.y,p.w,p.h)) { state.gameOver=true; break; }
+    }
+    if (bird.y + bird.h >= H || bird.y <= -40) state.gameOver=true;
+  }
+
+  function drawUI(){
+    const W=canvas.width/DPR, H=canvas.height/DPR;
+    if(!state.started && !state.gameOver){
+      ctx.fillStyle='rgba(255,255,255,.95)'; ctx.font='800 28px Inter, Arial, sans-serif'; ctx.textAlign='center';
+      ctx.fillText('Tap / Space to Start', W/2, H*0.42);
+    }
+    if(state.paused && !state.gameOver){
+      ctx.fillStyle='rgba(0,0,0,.35)'; ctx.fillRect(0,0,W,H);
+      ctx.fillStyle='rgba(255,255,255,.95)'; ctx.font='800 36px Inter, Arial, sans-serif'; ctx.textAlign='center';
+      ctx.fillText('PAUSED', W/2, H/2 - 10);
+      ctx.font='600 16px Inter, Arial, sans-serif'; ctx.fillText('Press P to resume', W/2, H/2 + 22);
+    }
+    if(state.gameOver){
+      ctx.fillStyle='rgba(0,0,0,.45)'; ctx.fillRect(0,0,W,H);
+      ctx.textAlign='center'; ctx.fillStyle='white'; ctx.font='800 40px Inter, Arial, sans-serif';
+      ctx.fillText('GAME OVER', W/2, H/2 - 40);
+      ctx.font='700 22px Inter, Arial, sans-serif'; ctx.fillText(`Score: ${state.score}   High: ${state.high}`, W/2, H/2);
+      ctx.font='600 16px Inter, Arial, sans-serif'; ctx.fillStyle='rgba(200,230,255,.9)'; ctx.fillText('Press R to restart', W/2, H/2 + 30);
+    }
+  }
+
+  let prev = performance.now();
+  function loop(now){
+    const dt=Math.min(.033,(now-prev)/1000); prev=now;
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    drawStarfield(dt);
+    update(dt);
+    drawPipes();
+    drawBird();
+    drawUI();
+    requestAnimationFrame(loop);
+  }
+
+  // Boot sequence
+  restart();
+  loadAssets().then(()=>requestAnimationFrame(loop));
+})();
+</script>
+</body>
+</html>
